@@ -1,0 +1,346 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  STUDENT
+  PSYCHOLOGIST
+  PSYCHIATRIST
+}
+
+enum AppointmentStatus {
+  PENDING        // นักศึกษาส่งคำขอ รอนักจิตวิทยาดำเนินการ
+  SCHEDULED      // นักจิตวิทยายืนยันวันเวลาแล้ว รอนักศึกษายืนยัน
+  CONFIRMED      // นักศึกษายืนยันแล้ว
+  COMPLETED      // เสร็จสิ้น
+  CANCELLED      // ยกเลิก
+  RESCHEDULED    // เปลี่ยนแปลงวันเวลา
+}
+
+enum CaseStatus {
+  ACTIVE
+  CLOSED
+  FOLLOW_UP
+  REFERRED_PSYCHIATRIST
+}
+
+enum SeverityLevel {
+  NORMAL
+  MILD
+  MODERATE
+  SEVERE
+  VERY_SEVERE
+}
+
+model User {
+  id              String    @id @default(uuid())
+  psuId           String    @unique // รหัสนักศึกษา หรือ username บุคลากร
+  email           String?   @unique
+  role            Role
+  displayName     String?
+  isActive        Boolean   @default(true)
+  lastLoginAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // Relations
+  student         Student?
+  psychologist    Psychologist?
+  psychiatrist    Psychiatrist?
+  auditLogs       AuditLog[]
+  notifications   Notification[]
+
+  @@index([psuId])
+  @@index([role])
+}
+
+model Student {
+  id              String   @id @default(uuid())
+  userId          String   @unique
+  studentCode     String   @unique // รหัสนักศึกษา
+  fullNameTh      String?
+  fullNameEn      String?
+  phone           String?
+  faculty         String?
+  department      String?
+  year            Int?
+  campus          String?
+  educationLevel  String?  // ระดับการศึกษา
+  religion        String?
+  advisorName     String?
+  educationStatus String?  // สถานะทางการศึกษา
+
+  user            User     @relation(fields: [userId], references: [id])
+
+  appointments    Appointment[]
+  dassResults     DassResult[]
+  consultationRecords ConsultationRecord[]
+  caseFiles       CaseFile[]
+
+  @@index([studentCode])
+  @@index([faculty])
+}
+
+model Psychologist {
+  id          String   @id @default(uuid())
+  userId      String   @unique
+  fullName    String
+  email       String?
+  phone       String?
+  signature   String?  @db.LongText // base64 digital signature
+
+  user        User     @relation(fields: [userId], references: [id])
+
+  schedules   PsychologistSchedule[]
+  appointments Appointment[]         @relation("PsychologistAppointments")
+  consultationRecords ConsultationRecord[]
+  caseFiles   CaseFile[]             @relation("PsychologistCases")
+  referralsConducted Referral[]      @relation("ReferralPsychologist")
+}
+
+model Psychiatrist {
+  id          String   @id @default(uuid())
+  userId      String   @unique
+  fullName    String
+  email       String?
+  phone       String?
+  signature   String?  @db.LongText
+
+  user        User     @relation(fields: [userId], references: [id])
+
+  schedules   PsychiatristSchedule[]
+  referrals   Referral[]
+}
+
+// ตารางเวลาทำงานของนักจิตวิทยา
+model PsychologistSchedule {
+  id              String       @id @default(uuid())
+  psychologistId  String
+  dayOfWeek       Int?         // 0=อาทิตย์ ... 6=เสาร์ (null=specific date)
+  specificDate    DateTime?    // กำหนดวันเฉพาะ
+  startTime       String       // "09:00"
+  endTime         String       // "17:00"
+  isOpen          Boolean      @default(true)
+  createdAt       DateTime     @default(now())
+
+  psychologist    Psychologist @relation(fields: [psychologistId], references: [id])
+
+  @@index([psychologistId])
+}
+
+model PsychiatristSchedule {
+  id              String       @id @default(uuid())
+  psychiatristId  String
+  dayOfWeek       Int?
+  specificDate    DateTime?
+  startTime       String
+  endTime         String
+  isOpen          Boolean      @default(true)
+  createdAt       DateTime     @default(now())
+
+  psychiatrist    Psychiatrist @relation(fields: [psychiatristId], references: [id])
+}
+
+// การนัดหมาย
+model Appointment {
+  id              String            @id @default(uuid())
+  studentId       String
+  psychologistId  String?           // null = ยังไม่ได้รับมอบหมาย
+  appointmentDate DateTime?
+  startTime       String?
+  endTime         String?
+  status          AppointmentStatus @default(PENDING)
+  problemCategory String?           // หมวดหมู่ปัญหา (dropdown)
+  problemDetail   String?           @db.Text
+  cancelReason    String?           @db.Text
+  isUrgent        Boolean           @default(false)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  createdBy       String            // userId
+  lastModifiedBy  String?           // userId
+
+  student         Student           @relation(fields: [studentId], references: [id])
+  psychologist    Psychologist?     @relation("PsychologistAppointments", fields: [psychologistId], references: [id])
+  auditLogs       AuditLog[]
+
+  @@index([studentId])
+  @@index([psychologistId])
+  @@index([status])
+  @@index([appointmentDate])
+}
+
+// ผลการประเมิน DASS-21
+model DassResult {
+  id                String        @id @default(uuid())
+  studentId         String
+  assessmentDate    DateTime
+  depressionScore   Int
+  anxietyScore      Int
+  stressScore       Int
+  depressionLevel   SeverityLevel
+  anxietyLevel      SeverityLevel
+  stressLevel       SeverityLevel
+  rawData           Json?         // ข้อมูลดิบจาก API มหาวิทยาลัย
+  source            String        @default("PSU_API") // แหล่งที่มา
+  createdAt         DateTime      @default(now())
+
+  student           Student       @relation(fields: [studentId], references: [id])
+
+  @@index([studentId])
+  @@index([assessmentDate])
+}
+
+// เคสไฟล์ (Case File per student)
+model CaseFile {
+  id              String      @id @default(uuid())
+  studentId       String
+  psychologistId  String?
+  caseNumber      String      @unique // PSU-YYYY-XXXXXX
+  status          CaseStatus  @default(ACTIVE)
+  openedAt        DateTime    @default(now())
+  closedAt        DateTime?
+  closedBy        String?
+  notes           String?     @db.Text
+  updatedAt       DateTime    @updatedAt
+
+  student         Student     @relation(fields: [studentId], references: [id])
+  psychologist    Psychologist? @relation("PsychologistCases", fields: [psychologistId], references: [id])
+  consultations   ConsultationRecord[]
+  referral        Referral?
+
+  @@index([studentId])
+  @@index([status])
+}
+
+// บันทึกการให้คำปรึกษา
+model ConsultationRecord {
+  id                String   @id @default(uuid())
+  caseFileId        String
+  studentId         String
+  psychologistId    String
+  sessionNumber     Int      // ครั้งที่
+  consultDate       DateTime
+  startTime         String
+  endTime           String
+  serviceType       String?  // รูปแบบการให้บริการ
+  chiefComplaint    String?  @db.Text  // อาการสำคัญ
+  generalAppearance String?  @db.Text  // ลักษณะทั่วไป
+  behaviorDuringSession String? @db.Text // พฤติกรรมระหว่างการให้คำปรึกษา
+  sessionSummary    String?  @db.Text  // สรุปการให้คำปรึกษา
+  treatmentPlan     String?  @db.Text  // แผนการบำบัด/ครั้งต่อไป
+  depressionScore   Int?
+  anxietyScore      Int?
+  stressScore       Int?
+  signatureData     String?  @db.LongText // digital signature base64
+  signedAt          DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  createdBy         String
+
+  caseFile          CaseFile    @relation(fields: [caseFileId], references: [id])
+  student           Student     @relation(fields: [studentId], references: [id])
+  psychologist      Psychologist @relation(fields: [psychologistId], references: [id])
+
+  @@index([caseFileId])
+  @@index([studentId])
+  @@index([consultDate])
+}
+
+// การส่งต่อจิตแพทย์
+model Referral {
+  id                    String    @id @default(uuid())
+  caseFileId            String    @unique
+  psychologistId        String
+  psychiatristId        String?
+  referralDate          DateTime  @default(now())
+  appointmentDate       DateTime?
+  startTime             String?
+  endTime               String?
+  reason                String?   @db.Text
+  status                String    @default("PENDING") // PENDING, SCHEDULED, COMPLETED
+  createdBy             String
+  updatedAt             DateTime  @updatedAt
+
+  caseFile              CaseFile     @relation(fields: [caseFileId], references: [id])
+  psychologist          Psychologist @relation("ReferralPsychologist", fields: [psychologistId], references: [id])
+  psychiatrist          Psychiatrist? @relation(fields: [psychiatristId], references: [id])
+}
+
+// บทความ Self Care
+model SelfCareArticle {
+  id              String        @id @default(uuid())
+  title           String
+  content         String        @db.LongText
+  targetLevel     SeverityLevel // ระดับที่เหมาะสม
+  targetDimension String        // DEPRESSION, ANXIETY, STRESS, ALL
+  imageUrl        String?
+  isPublished     Boolean       @default(true)
+  authorId        String        // psychologist userId
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  createdBy       String
+  updatedBy       String?
+
+  @@index([targetLevel])
+  @@index([targetDimension])
+}
+
+// Audit Log - บันทึกทุกการดำเนินการ
+model AuditLog {
+  id            String   @id @default(uuid())
+  userId        String
+  action        String   // CREATE, UPDATE, DELETE, LOGIN, LOGOUT, etc.
+  entityType    String   // Appointment, CaseFile, etc.
+  entityId      String?
+  oldData       Json?
+  newData       Json?
+  ipAddress     String?
+  userAgent     String?
+  description   String?  @db.Text
+  createdAt     DateTime @default(now())
+  appointmentId String?
+
+  user          User         @relation(fields: [userId], references: [id])
+  appointment   Appointment? @relation(fields: [appointmentId], references: [id])
+
+  @@index([userId])
+  @@index([entityType])
+  @@index([createdAt])
+}
+
+// การแจ้งเตือน
+model Notification {
+  id          String   @id @default(uuid())
+  userId      String
+  title       String
+  message     String   @db.Text
+  type        String   // APPOINTMENT, ALERT, REMINDER, SYSTEM
+  isRead      Boolean  @default(false)
+  relatedId   String?  // appointmentId, caseFileId etc.
+  relatedType String?
+  createdAt   DateTime @default(now())
+
+  user        User     @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([isRead])
+}
+
+// OAuth Session
+model Session {
+  id           String   @id @default(uuid())
+  userId       String
+  accessToken  String   @db.Text
+  refreshToken String?  @db.Text
+  expiresAt    DateTime
+  ipAddress    String?
+  userAgent    String?
+  createdAt    DateTime @default(now())
+
+  @@index([userId])
+}
